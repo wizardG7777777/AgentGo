@@ -53,6 +53,22 @@ def _chmod_fd(fd, mode):
         os.fchmod(fd, mode)
 
 
+def _restore_mode(fd, parent, name, before, mode):
+    if fd is not None:
+        _chmod_fd(fd, mode)
+        return os.fstat(fd)
+    # O_EVTONLY cannot open an unreadable Darwin object. Address that object
+    # by volume and inode for the mutation, then recheck the owned entry.
+    obj = Path('/.vol') / str(before.st_dev) / str(before.st_ino)
+    current = obj.lstat()
+    if not os.path.samestat(current, before) or current.st_uid != before.st_uid:
+        raise storage.StorageError('scratch_permission_identity_changed', name)
+    if stat.S_ISREG(current.st_mode) and current.st_nlink != 1:
+        raise storage.StorageError('scratch_permission_hardlink', name)
+    os.chmod(obj, mode, follow_symlinks=False)
+    return os.stat(name, dir_fd=parent, follow_symlinks=False)
+
+
 def recover(scope_path, proof):
     """Add owner rights needed to archive/remove scratch; retain original modes."""
     if proof.get('quiescent') is not True or proof.get('remaining_pids') or proof.get('unknown'):
@@ -96,54 +112,62 @@ def recover(scope_path, proof):
         if {'device': info.st_dev, 'inode': info.st_ino} != scope['root_identity']:
             raise storage.StorageError('scratch_scope_owner_changed')
         parent_fd = base_fd
-        for part in target.relative_to(root).parts:
-            fd = os.open(part, _open_flags(), dir_fd=parent_fd)
+        parts = target.relative_to(root).parts
+        for part in parts[:-1]:
+            fd = os.open(part, _open_flags() | os.O_DIRECTORY, dir_fd=parent_fd)
             descriptors.append(fd)
-            if not stat.S_ISDIR(os.fstat(fd).st_mode):
-                raise storage.StorageError('scratch_scope_path_is_not_directory')
             parent_fd = fd
-        original = os.fstat(parent_fd)
-        if {'device': original.st_dev, 'inode': original.st_ino} != scope['identity']:
-            raise storage.StorageError('scratch_scope_identity_changed')
 
-        def visit(fd, relative):
-            before = os.fstat(fd)
-            if stat.S_ISLNK(before.st_mode):
-                return
-            if before.st_uid != os.geteuid() or before.st_dev != original.st_dev:
-                raise storage.StorageError('scratch_permission_owner_mismatch', relative)
-            directory = stat.S_ISDIR(before.st_mode)
-            if not directory and not stat.S_ISREG(before.st_mode):
-                return  # No mode change on sockets, FIFOs, or devices.
-            old = stat.S_IMODE(before.st_mode)
-            mode = old | (0o700 if directory else 0o400)
-            if mode != old:
-                if not directory and before.st_nlink != 1:
-                    raise storage.StorageError('scratch_permission_hardlink', relative)
-                change = {'path': relative, 'device': before.st_dev, 'inode': before.st_ino,
-                    'uid': before.st_uid, 'old_mode': old, 'new_mode': mode, 'status': 'planned'}
-                value['changes'].append(change)
-                storage.atomic_json(receipt_path, value)
-                _chmod_fd(fd, mode)
-                after = os.fstat(fd)
-                if (after.st_dev, after.st_ino, stat.S_IMODE(after.st_mode)) != (before.st_dev, before.st_ino, mode):
-                    raise storage.StorageError('scratch_permission_identity_changed', relative)
-                change['status'] = 'applied'
-                storage.atomic_json(receipt_path, value)
-            if directory:
-                readable = os.open('.', os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
-                try:
-                    with os.scandir(readable) as entries:
-                        names = sorted(entry.name for entry in entries if not entry.is_symlink())
-                    for name in names:
-                        child = os.open(name, _open_flags(), dir_fd=readable)
-                        try:
-                            visit(child, (relative + '/' + name).lstrip('/'))
-                        finally:
-                            os.close(child)
-                finally:
-                    os.close(readable)
-        visit(parent_fd, '')
+        def visit(parent, name, relative):
+            try:
+                fd = os.open(name, _open_flags(), dir_fd=parent)
+            except PermissionError:
+                if sys.platform != 'darwin':
+                    raise
+                fd = None
+            try:
+                before = (os.fstat(fd) if fd is not None else
+                          os.stat(name, dir_fd=parent, follow_symlinks=False))
+                if not relative and (not stat.S_ISDIR(before.st_mode) or
+                        {'device': before.st_dev, 'inode': before.st_ino} != scope['identity']):
+                    raise storage.StorageError('scratch_scope_identity_changed')
+                if stat.S_ISLNK(before.st_mode):
+                    return
+                if before.st_uid != os.geteuid() or before.st_dev != scope['identity']['device']:
+                    raise storage.StorageError('scratch_permission_owner_mismatch', relative)
+                directory = stat.S_ISDIR(before.st_mode)
+                if not directory and not stat.S_ISREG(before.st_mode):
+                    return
+                old = stat.S_IMODE(before.st_mode)
+                mode = old | (0o700 if directory else 0o400)
+                if mode != old:
+                    if not directory and before.st_nlink != 1:
+                        raise storage.StorageError('scratch_permission_hardlink', relative)
+                    change = {'path': relative, 'device': before.st_dev, 'inode': before.st_ino,
+                        'uid': before.st_uid, 'old_mode': old, 'new_mode': mode, 'status': 'planned'}
+                    value['changes'].append(change)
+                    storage.atomic_json(receipt_path, value)
+                    after = _restore_mode(fd, parent, name, before, mode)
+                    if not os.path.samestat(before, after) or stat.S_IMODE(after.st_mode) != mode:
+                        raise storage.StorageError('scratch_permission_identity_changed', relative)
+                    change['status'] = 'applied'
+                    storage.atomic_json(receipt_path, value)
+                if directory:
+                    readable = (os.open('.', os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd) if fd is not None else
+                                os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent))
+                    try:
+                        if not os.path.samestat(before, os.fstat(readable)):
+                            raise storage.StorageError('scratch_permission_identity_changed', relative)
+                        with os.scandir(readable) as entries:
+                            names = sorted(entry.name for entry in entries if not entry.is_symlink())
+                        for child in names:
+                            visit(readable, child, (relative + '/' + child).lstrip('/'))
+                    finally:
+                        os.close(readable)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        visit(parent_fd, parts[-1], '')
         value.update(complete=True, finished_at=time.time())
         storage.atomic_json(receipt_path, value)
         return value

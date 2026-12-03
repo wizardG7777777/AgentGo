@@ -23,8 +23,10 @@ class Broker:
         self.fail_release = False
         self.on_release = lambda: None
         self.session = firewall.Session.__new__(firewall.Session)
-        self.session.data = {'session_id': 'fixture', 'roots': [str(root)],
-                             'programs': [sys.executable, getattr(sys, '_base_executable', sys.executable)]}
+        # Match the canonical allowlist sent to the native broker at startup.
+        self.session.data = {'session_id': 'fixture', 'roots': [str(Path(root).resolve())],
+                             'programs': [str(Path(p).resolve()) for p in
+                                          (sys.executable, getattr(sys, '_base_executable', sys.executable))]}
         self.session.path = Path(root) / 'fixture-session.json'
         self.session.check = mock.Mock()
         self.session.check_dialogs = mock.Mock()
