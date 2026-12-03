@@ -6,7 +6,7 @@
 
 - **Core-96 已完成结算，但并非全题修复成功**：2026-09-24 的双平台评测覆盖 192/192 项，177 项 resolved、15 项失败（Windows 87/96、Linux/WSL zsh 90/96）。结果累计自多个冻结批次及不同 Runner/AgentGo 二进制，不能当作单一版本从零统一重跑。失败复核中 12/15 个最终快照存在 AgentGo `shell_command` Interaction 等待；这与 Windows UAC 或防火墙授权不同。macOS 不在本轮覆盖范围内。
 - **无人值守 SWE 尚不能自动处理 AgentGo 内部授权请求**：Runner 可以识别运行状态，但没有用户回应的 `shell_command` Interaction 会阻断任务。不得通过整体提权或自动批准所有命令掩盖此限制；需要单独设计受限、可审计的授权策略。
-- **Linux arm64 真实 Provider 与 macOS 原生验证仍缺少证据**：Docker arm64 仿真、交叉编译及 Linux/WSL zsh 结果不能代替 arm64 真机或 macOS 原生运行。
+- **Linux arm64 与 macOS 的真实 Provider 评测仍缺少证据**。macOS 原生 Python 单测已覆盖 SWE Runner 的临时目录路径别名、受管子进程退出后的权限恢复和防火墙租约模拟。macOS 在缺少读权限时依赖卷支持按对象 ID 定位该文件。无法确认身份时，权限恢复会报错。真实 Provider 成绩仍需单独验证。
 - **真实 Provider 的图片/文件能力尚未完整验证**：本地编码、权限和预算检查不代表当前外部模型具备对应能力；默认仍只声明文本输入。
 - **TTY 专属交互仍需设备验证**：inline/alt-screen 切换、Windows ConPTY 粘贴和终端滚动已有自动化覆盖，但不同终端的实际行为仍需复测。
 - **真实 Chat Completions 完整 SWE 批测仍缺少证据**：Responses 实测与双协议本地 SSE 用例不能代替 Chat Completions 的完整真实批次。

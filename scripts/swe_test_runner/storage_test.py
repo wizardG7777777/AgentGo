@@ -96,6 +96,19 @@ class StorageTest(unittest.TestCase):
             with self.assertRaisesRegex(storage.StorageError, "path_is_link"):
                 storage.contained(root, link / "new")
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX root alias')
+    def test_owned_paths_below_aliased_ancestor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            (base / 'actual' / 'store').mkdir(parents=True)
+            (base / 'alias').symlink_to(base / 'actual', target_is_directory=True)
+            supplied = base / 'alias' / 'store'
+            canonical = base / 'actual' / 'store'
+            self.assertEqual(storage.contained(supplied, supplied / 'new'), canonical / 'new')
+            self.assertEqual(storage.contained(supplied, canonical / 'new'), canonical / 'new')
+            with self.assertRaisesRegex(storage.StorageError, 'refusing_storage_root'):
+                storage.contained(supplied, supplied)
+
     def test_unique_hardlink_bytes_do_not_double_count(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

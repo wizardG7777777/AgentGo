@@ -58,8 +58,13 @@ def contained(root, path, *, exists=False):
     root, path = Path(root), Path(path)
     if linked(root):
         raise StorageError("storage_root_is_link")
-    root = root.resolve(strict=True)
     path = Path(os.path.abspath(path))
+    supplied_root = Path(os.path.abspath(root))
+    root = root.resolve(strict=True)
+    # macOS callers can spell the trusted root via /var or /tmp. Rebase
+    # only that prefix; every component below it still needs the link check.
+    if path.is_relative_to(supplied_root):
+        path = root / path.relative_to(supplied_root)
     try:
         relative = path.relative_to(root)
     except ValueError:

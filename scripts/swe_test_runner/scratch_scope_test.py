@@ -56,6 +56,24 @@ print(json.dumps({'denied':denied,'path':str(p)}))
         self.assertNotEqual(paths[0], paths[1])
         self.assertTrue(all(path.is_relative_to(self.attempt.scratch) for path in paths))
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
+    def test_unreadable_scope_root_and_regular_file_are_recovered(self):
+        control = self.attempt.path / 'fixture-control'
+        control.mkdir()
+        scope, env = scratch_scope.create(self.attempt, control, {})
+        target = Path(env['TMPDIR'])
+        file = target / 'evidence'
+        file.write_text('preserved')
+        file.chmod(0)
+        target.chmod(0)
+        self.addCleanup(target.chmod, 0o700)
+        receipt = scratch_scope.recover(scope, {'quiescent': True})
+        self.assertTrue(receipt['complete'])
+        self.assertEqual(file.read_text(), 'preserved')
+        self.assertEqual({(c['path'], c['old_mode'], c['new_mode'], c['status'])
+                          for c in receipt['changes']},
+                         {('', 0, 0o700, 'applied'), ('evidence', 0, 0o400, 'applied')})
+
     @unittest.skipUnless(os.name == 'posix', 'Cargo scoped exec hook')
     def test_nested_test_hook_preserves_stdin_stdout_and_recovers_its_own_scratch(self):
         code = '''import os,sys,tempfile,json
